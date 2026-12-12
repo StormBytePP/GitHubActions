@@ -32,6 +32,13 @@ On Ubuntu, `clang` also installs GCC 16 and its libstdc++ development headers;
 The default GCC 16 and Clang 22 packages require an Ubuntu release that
 provides them; use `ubuntu-26.04` for the StormByte baseline.
 
+On Windows, `clang-cl` requires LLVM 22 or newer and checks compatibility by
+compiling a small program against the active MSVC STL. Missing, incomplete,
+older, or incompatible installations are installed/upgraded with Chocolatey.
+The compiler and required LLVM tools must come from the same `bin` directory,
+which is prepended to `PATH`. Setup fails if the resulting installation still
+does not pass these checks. The `version` input remains ignored for Windows.
+
 ## Outputs
 
 | Output | Description |
@@ -52,6 +59,18 @@ provides them; use `ubuntu-26.04` for the StormByte baseline.
 
 Use the compiler outputs to configure a project. On macOS, the Homebrew GCC
 selection also sets `CC` and `CXX`.
+
+## Windows setup regression tests
+
+On Linux with Node.js and PowerShell installed:
+
+```bash
+node --test .github/actions/install-toolchain/windows.test.cjs
+```
+
+Set `PWSH` to use a PowerShell executable outside `PATH`. The tests execute the
+Windows setup script with stub LLVM/Chocolatey executables; the actual MSVC STL
+compatibility probe runs on the Windows runner.
 
 ## License
 

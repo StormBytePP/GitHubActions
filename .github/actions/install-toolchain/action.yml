@@ -414,63 +414,81 @@ runs:
           return $null
         }
 
-        function Require-Tool([string]$Name) {
-          $path = Find-Tool $Name
-          if (-not $path) {
-            Write-Error "$Name not found after LLVM install/search"
-            exit 1
+        $requiredTools = @("lld-link.exe", "llvm-lib.exe", "llvm-ar.exe", "llvm-profdata.exe")
+        $probeDir = Join-Path $env:RUNNER_TEMP ("llvm-stl-" + [guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $probeDir | Out-Null
+        $probeSource = Join-Path $probeDir "probe.cpp"
+        $probeObject = Join-Path $probeDir "probe.obj"
+
+        function Test-LlvmInstallation([string]$Compiler) {
+          if (-not $Compiler -or -not (Test-Path -LiteralPath $Compiler)) {
+            Write-Host "clang-cl not found; LLVM installation is required"
+            return $false
           }
-          Write-Host "$Name : $path"
-          return $path
-        }
 
-        $clangCl = Find-Tool "clang-cl.exe"
-        $needInstall = -not $clangCl
+          $versionOutput = & $Compiler --version 2>&1
+          $versionExitCode = $LASTEXITCODE
+          $versionText = $versionOutput -join "`n"
+          Write-Host $versionText
+          if ($versionExitCode -ne 0 -or $versionText -notmatch 'clang version (\d+)' -or [int]$Matches[1] -lt 22) {
+            Write-Host "LLVM must provide Clang 22 or newer for the MSVC STL"
+            return $false
+          }
 
-        if (-not $needInstall) {
-          foreach ($t in @("lld-link.exe", "llvm-lib.exe", "llvm-ar.exe", "llvm-profdata.exe")) {
-            if (-not (Find-Tool $t)) {
-              Write-Host "Missing $t next to existing clang-cl; will (re)install LLVM package"
-              $needInstall = $true
-              break
+          $directory = Split-Path -Parent $Compiler
+          foreach ($tool in $requiredTools) {
+            if (-not (Test-Path -LiteralPath (Join-Path $directory $tool))) {
+              Write-Host "Missing $tool in $directory; a complete LLVM installation is required"
+              return $false
             }
           }
-        }
 
-        if ($needInstall) {
-          Write-Host "Installing full LLVM via Chocolatey (clang-cl, lld-link, llvm-lib, llvm-ar)..."
-          choco install llvm -y --no-progress
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Failed to install LLVM"
-            exit 1
+          $compileOutput = & $Compiler /nologo /EHsc /c $probeSource "/Fo$probeObject" 2>&1
+          $compileExitCode = $LASTEXITCODE
+          foreach ($line in $compileOutput) { Write-Host $line }
+          if ($compileExitCode -ne 0) {
+            Write-Host "clang-cl is incompatible with the active MSVC STL"
+            return $false
           }
+          return $true
         }
 
-        $clangCl = Require-Tool "clang-cl.exe"
-        $lldLink = Require-Tool "lld-link.exe"
-        $llvmLib = Require-Tool "llvm-lib.exe"
-        $llvmAr  = Require-Tool "llvm-ar.exe"
-        $llvmProf = Require-Tool "llvm-profdata.exe"
-        $llvmRanlib = Find-Tool "llvm-ranlib.exe"
-        if ($llvmRanlib) { Write-Host "llvm-ranlib.exe : $llvmRanlib" }
+        try {
+          @(
+            "#include <algorithm>"
+            "#include <vector>"
+            "int main() { std::vector<int> v{2, 1}; std::sort(v.begin(), v.end()); return v.front(); }"
+          ) | Set-Content -LiteralPath $probeSource -Encoding ascii
 
-        $binDir = Split-Path -Parent $clangCl
-        $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        $env:Path = "$binDir;$env:Path"
+          $clangCl = Find-Tool "clang-cl.exe"
+          if (-not (Test-LlvmInstallation $clangCl)) {
+            Write-Host "Installing/upgrading full LLVM via Chocolatey..."
+            choco upgrade llvm -y --no-progress --force
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install/upgrade LLVM"
+            }
 
-        foreach ($extra in @($lldLink, $llvmLib, $llvmAr, $llvmProf)) {
-          $d = Split-Path -Parent $extra
-          if ($d -and ($d -ne $binDir)) {
-            $d | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $env:Path = "$d;$env:Path"
+            # Do not rediscover an older compiler still ahead of the installation on PATH.
+            $clangCl = Join-Path $env:ProgramFiles "LLVM\bin\clang-cl.exe"
+            if (-not (Test-LlvmInstallation $clangCl)) {
+              throw "Installed LLVM is incomplete or incompatible with the active MSVC STL"
+            }
           }
+
+          $binDir = Split-Path -Parent $clangCl
+          $env:Path = "$binDir;$env:Path"
+          foreach ($tool in @("clang-cl.exe") + $requiredTools) {
+            $selected = Get-Command $tool -CommandType Application -All -ErrorAction Stop | Select-Object -First 1
+            if ($selected.Source -ne (Join-Path $binDir $tool)) {
+              throw "$tool resolves outside the selected LLVM installation: $($selected.Source)"
+            }
+            Write-Host "$tool : $($selected.Source)"
+          }
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        } finally {
+          Remove-Item -LiteralPath $probeDir -Recurse -Force
         }
 
-        Write-Host ""
-        & $clangCl --version
-        Write-Host ""
-        & $lldLink --version 2>&1 | Select-Object -First 2
-        Write-Host ""
         Write-Host "✅ clang-cl + lld-link + llvm-lib + llvm-ar + llvm-profdata ready (IPO/static libs and PGO)"
 
     - name: Install sccache binary
